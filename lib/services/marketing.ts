@@ -585,8 +585,11 @@ export function parseGoogleFormUrl(rawUrl: string): {
     }
   }
 
-  // Strip query parameters & hash to keep a clean base form URL
-  const baseUrl = `${parsed.origin}${parsed.pathname}`;
+  // Keep non-entry/non-usp query parameters instead of discarding them.
+  parsed.searchParams.delete("usp");
+  if (detectedEntryId) parsed.searchParams.delete(detectedEntryId);
+  const remainingQuery = parsed.searchParams.toString();
+  const baseUrl = `${parsed.origin}${parsed.pathname}${remainingQuery ? `?${remainingQuery}` : ""}`;
   return { baseUrl, detectedEntryId };
 }
 
@@ -729,21 +732,17 @@ function parseLeadMode(raw: string | null | undefined): MarketingLeadMode {
 }
 
 export async function getOrCreateMarketingConfig(): Promise<MarketingConfigData> {
-  let config = await prisma.marketingConfig.findUnique({
+  const config = await prisma.marketingConfig.upsert({
     where: { singletonKey: "default" },
+    create: {
+      singletonKey: "default",
+      mode: "NATIVE",
+      nativeFormConfig:
+        DEFAULT_NATIVE_FORM_CONFIG as unknown as Prisma.InputJsonValue,
+      webhookSecret: generateWebhookSecret(),
+    },
+    update: {},
   });
-
-  if (!config) {
-    config = await prisma.marketingConfig.create({
-      data: {
-        singletonKey: "default",
-        mode: "NATIVE",
-        nativeFormConfig:
-          DEFAULT_NATIVE_FORM_CONFIG as unknown as Prisma.InputJsonValue,
-        webhookSecret: generateWebhookSecret(),
-      },
-    });
-  }
 
   return {
     mode: parseLeadMode(config.mode),
@@ -944,9 +943,10 @@ export async function validateReferralCode(code: string) {
       mode: "CAPTURE_AND_REDIRECT" as const,
       referralCode: member.referralCode,
       referredByFirstName: firstName,
+      // Do not append a stale entry.XXXXX left over from GOOGLE_FORM mode.
       redirectUrl: buildGoogleFormRedirectUrl(
         config.googleFormUrl,
-        config.googleFormRefEntryId,
+        null,
         member.referralCode,
       ),
       nativeFormConfig: config.nativeFormConfig,
@@ -1043,20 +1043,18 @@ export async function submitMarketingLead(input: {
     submittedAt: new Date().toISOString(),
   } as unknown as Prisma.InputJsonValue;
 
-  // Deduplication: look for an existing lead by normalized email OR normalized phone.
-  const existing = await prisma.marketingLead.findFirst({
-    where: {
-      OR: [
-        { emailNormalized },
-        { phoneNormalized },
-      ],
-    },
-    orderBy: { createdAt: "asc" },
-  });
-
-  if (existing) {
-    // Preserve first-touch marketing attribution & conversion status, while
-    // updating missing details and appending attribution history.
+  // Helper that merges a duplicate submission into the first-touch lead
+  // without changing its marketingMemberId / marketingUserId / referralCode.
+  const mergeIntoExisting = async (existing: {
+    id: string;
+    name: string;
+    college: string | null;
+    rollNumber: string | null;
+    year: string | null;
+    campaignId: string | null;
+    campaignName: string | null;
+    customAnswers: Prisma.JsonValue | null;
+  }) => {
     const mergedCustomAnswers = {
       ...parseCustomAnswers(existing.customAnswers),
       ...customAnswers,
@@ -1090,46 +1088,76 @@ export async function submitMarketingLead(input: {
       lead: updated,
       deduplicated: true,
     };
-  }
+  };
 
-  const created = await prisma.marketingLead.create({
-    data: {
-      name,
-      email: input.email.trim(),
-      emailNormalized,
-      phone: input.phone.trim(),
-      phoneNormalized,
-      college,
-      rollNumber,
-      year,
-      marketingMemberId: member.id,
-      marketingUserId: member.userId,
-      referralCode: member.referralCode,
-      campaignId,
-      campaignName,
-      conversionStatus: "PENDING",
-      followUpStatus: "NOT_CONTACTED",
-      conversions: [],
-      submissionCount: 1,
-      attributionHistory: [historyEntry],
-      customAnswers:
-        Object.keys(customAnswers).length > 0
-          ? (customAnswers as unknown as Prisma.InputJsonValue)
-          : undefined,
+  // Deduplication: look for an existing lead by normalized email OR normalized phone.
+  const existing = await prisma.marketingLead.findFirst({
+    where: {
+      OR: [
+        { emailNormalized },
+        { phoneNormalized },
+      ],
     },
-    select: {
-      id: true,
-      name: true,
-      conversionStatus: true,
-      campaignName: true,
-      createdAt: true,
-    },
+    orderBy: { createdAt: "asc" },
   });
 
-  return {
-    lead: created,
-    deduplicated: false,
-  };
+  if (existing) {
+    return mergeIntoExisting(existing);
+  }
+
+  try {
+    const created = await prisma.marketingLead.create({
+      data: {
+        name,
+        email: input.email.trim(),
+        emailNormalized,
+        phone: input.phone.trim(),
+        phoneNormalized,
+        college,
+        rollNumber,
+        year,
+        marketingMemberId: member.id,
+        marketingUserId: member.userId,
+        referralCode: member.referralCode,
+        campaignId,
+        campaignName,
+        conversionStatus: "PENDING",
+        followUpStatus: "NOT_CONTACTED",
+        conversions: [],
+        submissionCount: 1,
+        attributionHistory: [historyEntry],
+        customAnswers:
+          Object.keys(customAnswers).length > 0
+            ? (customAnswers as unknown as Prisma.InputJsonValue)
+            : undefined,
+      },
+      select: {
+        id: true,
+        name: true,
+        conversionStatus: true,
+        campaignName: true,
+        createdAt: true,
+      },
+    });
+
+    return {
+      lead: created,
+      deduplicated: false,
+    };
+  } catch (err) {
+    // Handle concurrent submissions with the exact same email: keep the
+    // first-touch OC attribution from whichever insert won the unique index.
+    const code = (err as { code?: string })?.code;
+    if (code === "P2002") {
+      const winner = await prisma.marketingLead.findUnique({
+        where: { emailNormalized },
+      });
+      if (winner) {
+        return mergeIntoExisting(winner);
+      }
+    }
+    throw err;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1364,7 +1392,7 @@ export async function getAdminMarketingLeadsAndAnalytics(
   >();
   const eventStats = new Map<
     string,
-    { eventName: string; total: number; converted: number; pending: number }
+    { eventName: string; total: number; converted: number; pending: number; review: number }
   >();
 
   let totalConverted = 0;
@@ -1388,19 +1416,42 @@ export async function getAdminMarketingLeadsAndAnalytics(
     else mStat.pending += 1;
     memberStats.set(lead.marketingMemberId, mStat);
 
-    const evKey = lead.matchedFormId || lead.campaignId || "GENERAL";
-    const evName =
-      lead.matchedEventName || lead.campaignName || "General / Unspecified";
-    const eStat = eventStats.get(evKey) ?? {
-      eventName: evName,
-      total: 0,
-      converted: 0,
-      pending: 0,
-    };
-    eStat.total += 1;
-    if (lead.conversionStatus === "CONVERTED") eStat.converted += 1;
-    else eStat.pending += 1;
-    eventStats.set(evKey, eStat);
+    const parsedConvs = parseConversions(lead.conversions);
+    if (parsedConvs.length > 0) {
+      const seenEvents = new Set<string>();
+      for (const conv of parsedConvs) {
+        const evKey = conv.formId || "GENERAL";
+        if (seenEvents.has(evKey)) continue;
+        seenEvents.add(evKey);
+        const evName = conv.eventName || "General / Unspecified";
+        const eStat = eventStats.get(evKey) ?? {
+          eventName: evName,
+          total: 0,
+          converted: 0,
+          pending: 0,
+          review: 0,
+        };
+        eStat.total += 1;
+        eStat.converted += 1;
+        eventStats.set(evKey, eStat);
+      }
+    } else {
+      const evKey = lead.matchedFormId || lead.campaignId || "GENERAL";
+      const evName =
+        lead.matchedEventName || lead.campaignName || "General / Unspecified";
+      const eStat = eventStats.get(evKey) ?? {
+        eventName: evName,
+        total: 0,
+        converted: 0,
+        pending: 0,
+        review: 0,
+      };
+      eStat.total += 1;
+      if (lead.conversionStatus === "CONVERTED") eStat.converted += 1;
+      else if (lead.conversionStatus === "REVIEW_REQUIRED") eStat.review += 1;
+      else eStat.pending += 1;
+      eventStats.set(evKey, eStat);
+    }
   }
 
   const memberPerformance: MarketingMemberSummary[] = members
@@ -1439,6 +1490,7 @@ export async function getAdminMarketingLeadsAndAnalytics(
       totalLeads: s.total,
       convertedLeads: s.converted,
       pendingLeads: s.pending,
+      reviewLeads: s.review,
       conversionRate: computeConversionRate(s.converted, s.total),
     }))
     .sort((a, b) => b.totalLeads - a.totalLeads);
@@ -1457,9 +1509,11 @@ export async function getAdminMarketingLeadsAndAnalytics(
 
   // --- Filter leads for the centralized grouped spreadsheet ----------------
   const q = (filters.search ?? "").trim().toLowerCase();
-  const dateFromMs = filters.dateFrom ? Date.parse(filters.dateFrom) : NaN;
+  const dateFromMs = filters.dateFrom
+    ? Date.parse(`${filters.dateFrom}T00:00:00.000+05:30`)
+    : NaN;
   const dateToMs = filters.dateTo
-    ? Date.parse(`${filters.dateTo}T23:59:59.999Z`)
+    ? Date.parse(`${filters.dateTo}T23:59:59.999+05:30`)
     : NaN;
 
   const filteredLeads = allLeads.filter((lead) => {
@@ -1469,11 +1523,17 @@ export async function getAdminMarketingLeadsAndAnalytics(
     if (filters.campaignId) {
       if (filters.campaignId === "GENERAL") {
         if (lead.campaignId || lead.matchedFormId) return false;
-      } else if (
-        lead.campaignId !== filters.campaignId &&
-        lead.matchedFormId !== filters.campaignId
-      ) {
-        return false;
+      } else {
+        const matchesConversion = parseConversions(lead.conversions).some(
+          (c) => c.formId === filters.campaignId,
+        );
+        if (
+          lead.campaignId !== filters.campaignId &&
+          lead.matchedFormId !== filters.campaignId &&
+          !matchesConversion
+        ) {
+          return false;
+        }
       }
     }
     if (
@@ -1705,6 +1765,26 @@ export async function updateLeadFollowUp(input: {
     conversionStatus: updated.conversionStatus as ConversionStatus,
     reviewNote: updated.reviewNote ?? null,
   };
+}
+
+export async function deleteMarketingLead(leadId: string) {
+  if (!OBJECT_ID_RE.test(leadId)) {
+    throw new ApiError(400, "Invalid lead ID");
+  }
+
+  const existing = await prisma.marketingLead.findUnique({
+    where: { id: leadId },
+    select: { id: true, name: true },
+  });
+  if (!existing) {
+    throw new ApiError(404, "Lead not found");
+  }
+
+  await prisma.marketingLead.delete({
+    where: { id: leadId },
+  });
+
+  return { id: existing.id, name: existing.name };
 }
 
 // ---------------------------------------------------------------------------

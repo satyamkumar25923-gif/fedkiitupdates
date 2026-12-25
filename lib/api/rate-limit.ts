@@ -85,5 +85,8 @@ export const RATE_LIMITS = {
   chatbot: { action: "chatbot", limit: 20, windowSeconds: 300 },
   registration: { action: "event-registration", limit: 10, windowSeconds: 600 },
   marketingLead: { action: "marketing-lead", limit: 15, windowSeconds: 600 },
-  marketingReferralLookup: { action: "marketing-ref", limit: 60, windowSeconds: 300 },
+  // Campus Wi-Fi puts many students behind one shared NAT IP, so keep this high
+  // enough for event stalls while still blocking runaway bot floods.
+  marketingLeadIp: { action: "marketing-lead-ip", limit: 200, windowSeconds: 600 },
+  marketingReferralLookup: { action: "marketing-ref", limit: 100, windowSeconds: 300 },
 } as const;

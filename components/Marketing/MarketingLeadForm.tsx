@@ -61,7 +61,7 @@ export default function MarketingLeadForm() {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
-  const [college, setCollege] = useState("KIIT University");
+  const [college, setCollege] = useState("");
   const [rollNumber, setRollNumber] = useState("");
   const [year, setYear] = useState("");
   const [campaignId, setCampaignId] = useState(eventParam);
@@ -175,9 +175,7 @@ export default function MarketingLeadForm() {
             ? rollNumber || null
             : null,
           year: referral.formConfig.showYear ? year || null : null,
-          campaignId: referral.formConfig.showEventPicker
-            ? campaignId || null
-            : null,
+          campaignId: campaignId || null,
           customAnswers,
         }),
       });

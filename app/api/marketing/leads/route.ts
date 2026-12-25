@@ -29,6 +29,7 @@ export async function POST(request: Request) {
       return expressError(400, parsed.error.issues[0]?.message ?? "Invalid input");
     }
 
+    await enforceRateLimit(RATE_LIMITS.marketingLeadIp);
     await enforceRateLimit({
       ...RATE_LIMITS.marketingLead,
       subject: parsed.data.email.trim().toLowerCase(),

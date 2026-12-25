@@ -1,10 +1,10 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import QRCode from "qrcode";
 import { Check, Copy, Download, ExternalLink, X } from "lucide-react";
 
 import type { MarketingEventOption } from "@/lib/types/marketing";
+import { generateBrandedQr } from "./generateBrandedQr";
 import styles from "./MarketingDashboard.module.scss";
 
 type QrModalProps = {
@@ -35,12 +35,7 @@ export default function QrModal({
   useEffect(() => {
     if (!open) return;
     let active = true;
-    QRCode.toDataURL(effectiveUrl, {
-      width: 512,
-      margin: 2,
-      errorCorrectionLevel: "M",
-      color: { dark: "#111111", light: "#ffffff" },
-    })
+    generateBrandedQr(effectiveUrl, 512)
       .then((url) => {
         if (active) setQrDataUrl(url);
       })
@@ -51,6 +46,15 @@ export default function QrModal({
       active = false;
     };
   }, [open, effectiveUrl]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
 
   if (!open) return null;
 

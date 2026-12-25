@@ -2,7 +2,7 @@ import { z } from "zod";
 
 import { body, expressError, handle, json } from "@/lib/api/express";
 import { requireMarketingAdmin } from "@/lib/auth/marketing";
-import { updateLeadFollowUp } from "@/lib/services/marketing";
+import { deleteMarketingLead, updateLeadFollowUp } from "@/lib/services/marketing";
 
 const patchLeadSchema = z.object({
   followUpStatus: z
@@ -48,6 +48,26 @@ export async function PATCH(
       success: true,
       message: "Lead follow-up updated",
       data: updated,
+    });
+  });
+}
+
+/**
+ * DELETE /api/marketing/admin/leads/[id]
+ * Admin only: permanently removes a test or spam marketing lead.
+ */
+export async function DELETE(
+  _request: Request,
+  context: { params: Promise<{ id: string }> },
+) {
+  return handle(async () => {
+    await requireMarketingAdmin();
+    const { id } = await context.params;
+    const deleted = await deleteMarketingLead(id);
+    return json({
+      success: true,
+      message: `Deleted lead "${deleted.name}"`,
+      data: deleted,
     });
   });
 }

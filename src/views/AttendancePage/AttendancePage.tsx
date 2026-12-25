@@ -426,7 +426,9 @@ const AttendancePage = () => {
 
   return (
     <div className={styles.container}>
-      <h2>Event Attendance</h2>
+      <h2>
+        <span>Event</span> Attendance
+      </h2>
 
       {showScanner && (
         <div className={styles.scannerModal}>

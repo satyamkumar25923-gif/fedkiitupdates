@@ -115,6 +115,7 @@ export type EventPerformanceRow = {
   totalLeads: number;
   convertedLeads: number;
   pendingLeads: number;
+  reviewLeads?: number;
   conversionRate: number;
 };
 

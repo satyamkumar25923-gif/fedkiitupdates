@@ -337,7 +337,7 @@ model MarketingLead {
   id                 String    @id @default(auto()) @map("_id") @db.ObjectId
   name               String
   email              String
-  emailNormalized    String
+  emailNormalized    String    @unique
   phone              String
   phoneNormalized    String
   college            String?
@@ -370,7 +370,6 @@ model MarketingLead {
   @@index([marketingMemberId, createdAt])
   @@index([marketingUserId])
   @@index([referralCode])
-  @@index([emailNormalized])
   @@index([phoneNormalized])
   @@index([conversionStatus])
   @@index([campaignId])

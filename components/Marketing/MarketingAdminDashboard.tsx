@@ -89,6 +89,7 @@ export default function MarketingAdminDashboard() {
 
   // Filters
   const [search, setSearch] = useState("");
+  const [debouncedSearch, setDebouncedSearch] = useState("");
   const [memberFilter, setMemberFilter] = useState("");
   const [campaignFilter, setCampaignFilter] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
@@ -101,6 +102,7 @@ export default function MarketingAdminDashboard() {
   // UI state
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [autoRefresh, setAutoRefresh] = useState(true);
+  const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
   const [busyMemberId, setBusyMemberId] = useState<string | null>(null);
   const [busyLeadId, setBusyLeadId] = useState<string | null>(null);
 
@@ -112,9 +114,30 @@ export default function MarketingAdminDashboard() {
   } | null>(null);
   const [revokeTarget, setRevokeTarget] = useState<MarketingMemberSummary | null>(null);
   const [removeTarget, setRemoveTarget] = useState<MarketingMemberSummary | null>(null);
+  const [deleteLeadTarget, setDeleteLeadTarget] = useState<MarketingLeadRow | null>(null);
   const [notesTarget, setNotesTarget] = useState<MarketingLeadRow | null>(null);
   const [notesDraft, setNotesDraft] = useState("");
   const [notesStatusDraft, setNotesStatusDraft] = useState<FollowUpStatus>("NOT_CONTACTED");
+
+  // Debounce search input to prevent firing requests on every keystroke
+  useEffect(() => {
+    const id = setTimeout(() => setDebouncedSearch(search), 300);
+    return () => clearTimeout(id);
+  }, [search]);
+
+  // Close open modals with Escape
+  useEffect(() => {
+    if (!notesTarget && !revokeTarget && !removeTarget && !deleteLeadTarget) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setNotesTarget(null);
+      setRevokeTarget(null);
+      setRemoveTarget(null);
+      setDeleteLeadTarget(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [notesTarget, revokeTarget, removeTarget, deleteLeadTarget]);
 
   const showToast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -124,7 +147,7 @@ export default function MarketingAdminDashboard() {
   const buildLeadsQuery = useCallback(
     (forcePending = false) => {
       const sp = new URLSearchParams();
-      if (search.trim()) sp.set("search", search.trim());
+      if (debouncedSearch.trim()) sp.set("search", debouncedSearch.trim());
       if (memberFilter) sp.set("memberId", memberFilter);
       if (campaignFilter) sp.set("campaignId", campaignFilter);
       const effectiveStatus = forcePending ? "PENDING" : statusFilter;
@@ -136,7 +159,7 @@ export default function MarketingAdminDashboard() {
       return sp.toString();
     },
     [
-      search,
+      debouncedSearch,
       memberFilter,
       campaignFilter,
       statusFilter,
@@ -147,18 +170,37 @@ export default function MarketingAdminDashboard() {
     ],
   );
 
-  const fetchAllData = useCallback(
-    async (silent = false) => {
+  const fetchMembers = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const membersRes = await fetch("/api/marketing/admin/members", {
+        cache: "no-store",
+        signal,
+      });
+      if (membersRes.status === 401 || membersRes.status === 403) return;
+      const membersJson = await membersRes.json();
+      if (!membersRes.ok || !membersJson.success) {
+        throw new Error(membersJson.message || "Failed to load marketing members");
+      }
+      setEligibleMembers(membersJson.data.eligibleMembers ?? []);
+      setMarketingMembers(membersJson.data.marketingMembers ?? []);
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") return;
+      setError(err instanceof Error ? err.message : "Failed to load members");
+    }
+  }, []);
+
+  const fetchLeads = useCallback(
+    async (silent = false, signal?: AbortSignal) => {
       if (!silent) setLoading(true);
       else setRefreshing(true);
       setError("");
 
       try {
         const qs = buildLeadsQuery(activeTab === "pending");
-        const [leadsRes, membersRes] = await Promise.all([
-          fetch(`/api/marketing/admin/leads?${qs}`, { cache: "no-store" }),
-          fetch("/api/marketing/admin/members", { cache: "no-store" }),
-        ]);
+        const leadsRes = await fetch(`/api/marketing/admin/leads?${qs}`, {
+          cache: "no-store",
+          signal,
+        });
 
         if (leadsRes.status === 401 || leadsRes.status === 403) {
           setError("You do not have admin permission to view Marketing Management.");
@@ -166,22 +208,17 @@ export default function MarketingAdminDashboard() {
         }
 
         const leadsJson = await leadsRes.json();
-        const membersJson = await membersRes.json();
-
         if (!leadsRes.ok || !leadsJson.success) {
           throw new Error(leadsJson.message || "Failed to load marketing leads");
-        }
-        if (!membersRes.ok || !membersJson.success) {
-          throw new Error(membersJson.message || "Failed to load marketing members");
         }
 
         setGroups(leadsJson.data.groups ?? []);
         setAnalytics(leadsJson.data.analytics ?? null);
         setEvents(leadsJson.data.events ?? []);
         setFilteredLeadCount(leadsJson.data.filteredLeadCount ?? 0);
-        setEligibleMembers(membersJson.data.eligibleMembers ?? []);
-        setMarketingMembers(membersJson.data.marketingMembers ?? []);
+        setLastUpdated(new Date());
       } catch (err) {
+        if (err instanceof Error && err.name === "AbortError") return;
         setError(err instanceof Error ? err.message : "Failed to load data");
       } finally {
         setLoading(false);
@@ -191,21 +228,46 @@ export default function MarketingAdminDashboard() {
     [buildLeadsQuery, activeTab],
   );
 
-  useEffect(() => {
-    const timer = setTimeout(() => {
-      void fetchAllData(false);
-    }, 0);
-    return () => clearTimeout(timer);
-  }, [fetchAllData]);
+  const fetchAllData = useCallback(
+    async (silent = false) => {
+      await Promise.all([fetchLeads(silent), fetchMembers()]);
+    },
+    [fetchLeads, fetchMembers],
+  );
 
-  // Periodic polling so automatic conversions from live registrations appear promptly
+  // Initial members load
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      void fetchMembers(controller.signal);
+    }, 0);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [fetchMembers]);
+
+  // Refetch only leads when search/filter/tab changes (with AbortController)
+  useEffect(() => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      void fetchLeads(false, controller.signal);
+    }, 0);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [fetchLeads]);
+
+  // Periodic polling paused when tab is hidden
   useEffect(() => {
     if (!autoRefresh) return;
     const id = setInterval(() => {
-      void fetchAllData(true);
+      if (typeof document !== "undefined" && document.hidden) return;
+      void fetchLeads(true);
     }, 30_000);
     return () => clearInterval(id);
-  }, [autoRefresh, fetchAllData]);
+  }, [autoRefresh, fetchLeads]);
 
   const handleAssignMember = async (userId: string) => {
     setBusyMemberId(userId);
@@ -305,10 +367,10 @@ export default function MarketingAdminDashboard() {
           leads: g.leads.map((l) =>
             l.id === leadId
               ? {
-                  ...l,
-                  followUpStatus: json.data.followUpStatus,
-                  lastFollowedUpAt: json.data.lastFollowedUpAt,
-                }
+                ...l,
+                followUpStatus: json.data.followUpStatus,
+                lastFollowedUpAt: json.data.lastFollowedUpAt,
+              }
               : l,
           ),
         })),
@@ -346,11 +408,11 @@ export default function MarketingAdminDashboard() {
           leads: g.leads.map((l) =>
             l.id === notesTarget.id
               ? {
-                  ...l,
-                  followUpStatus: json.data.followUpStatus,
-                  followUpNotes: json.data.followUpNotes,
-                  lastFollowedUpAt: json.data.lastFollowedUpAt,
-                }
+                ...l,
+                followUpStatus: json.data.followUpStatus,
+                followUpNotes: json.data.followUpNotes,
+                lastFollowedUpAt: json.data.lastFollowedUpAt,
+              }
               : l,
           ),
         })),
@@ -380,9 +442,31 @@ export default function MarketingAdminDashboard() {
         throw new Error(json.message || "Failed to clear review flag");
       }
       showToast("Review flag cleared — lead returned to Pending");
-      await fetchAllData(true);
+      await fetchLeads(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update lead");
+    } finally {
+      setBusyLeadId(null);
+    }
+  };
+
+  const handleDeleteLeadConfirmed = async () => {
+    if (!deleteLeadTarget) return;
+    setBusyLeadId(deleteLeadTarget.id);
+    try {
+      const res = await fetch(
+        `/api/marketing/admin/leads/${encodeURIComponent(deleteLeadTarget.id)}`,
+        { method: "DELETE" },
+      );
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.message || "Failed to delete lead");
+      }
+      showToast(json.message || "Lead deleted");
+      setDeleteLeadTarget(null);
+      await fetchAllData(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete lead");
     } finally {
       setBusyLeadId(null);
     }
@@ -408,7 +492,10 @@ export default function MarketingAdminDashboard() {
   };
 
   const toggleGroup = (memberId: string) => {
-    setCollapsedGroups((prev) => ({ ...prev, [memberId]: !prev[memberId] }));
+    setCollapsedGroups((prev) => ({
+      ...prev,
+      [memberId]: !(prev[memberId] ?? true),
+    }));
   };
 
   const setAllCollapsed = (collapsed: boolean) => {
@@ -430,6 +517,7 @@ export default function MarketingAdminDashboard() {
 
   const clearFilters = () => {
     setSearch("");
+    setDebouncedSearch("");
     setMemberFilter("");
     setCampaignFilter("");
     setStatusFilter("");
@@ -448,12 +536,21 @@ export default function MarketingAdminDashboard() {
             <span>Marketing</span> Management
           </h1>
           <p className={styles.subtitle}>
-            Assign OC marketing roles, generate unique QR codes, track grouped leads,
-            and monitor automatic event registration conversions.
+            Manage OC marketers, referral QR codes, leads, and event conversions.
           </p>
         </div>
 
         <div className={styles.headerActions}>
+          {lastUpdated && (
+            <span className={styles.cellMuted}>
+              Updated{" "}
+              {lastUpdated.toLocaleTimeString("en-IN", {
+                hour: "2-digit",
+                minute: "2-digit",
+                second: "2-digit",
+              })}
+            </span>
+          )}
           <label
             className={styles.btnSecondary}
             style={{ userSelect: "none", gap: "0.45rem" }}
@@ -501,14 +598,7 @@ export default function MarketingAdminDashboard() {
       )}
 
       {toastMsg && (
-        <div
-          className={styles.errorBanner}
-          style={{
-            background: "rgba(34, 197, 94, 0.14)",
-            borderColor: "rgba(34, 197, 94, 0.38)",
-            color: "#86efac",
-          }}
-        >
+        <div className={styles.successBanner}>
           <span>{toastMsg}</span>
         </div>
       )}
@@ -518,61 +608,56 @@ export default function MarketingAdminDashboard() {
         <div className={styles.kpiGrid}>
           <div className={styles.kpiCard}>
             <div className={styles.kpiLabel}>
-              <span>Marketing Members</span>
-              <Users size={15} />
+              <span>Active members</span>
             </div>
             <div className={styles.kpiValue}>
               {analytics.activeMarketingMembers}
             </div>
             <div className={styles.kpiSub}>
-              {analytics.totalMarketingMembers} total assigned (incl. revoked)
+              {analytics.totalMarketingMembers} total assigned
             </div>
           </div>
 
           <div className={styles.kpiCard}>
             <div className={styles.kpiLabel}>
-              <span>Total Leads</span>
-              <FileSpreadsheet size={15} />
+              <span>Total leads</span>
             </div>
             <div className={styles.kpiValue}>{analytics.totalLeads}</div>
-            <div className={styles.kpiSub}>Captured via QR referral links</div>
+            <div className={styles.kpiSub}>From QR referral links</div>
           </div>
 
           <div className={styles.kpiCard}>
             <div className={styles.kpiLabel}>
-              <span>Auto-Converted</span>
-              <CheckCircle2 size={15} />
+              <span>Converted</span>
             </div>
             <div className={`${styles.kpiValue} ${styles.kpiSuccess}`}>
               {analytics.convertedLeads}
             </div>
-            <div className={styles.kpiSub}>Matched with event registrations</div>
+            <div className={styles.kpiSub}>Registered automatically</div>
           </div>
 
           <div className={styles.kpiCard}>
             <div className={styles.kpiLabel}>
-              <span>Pending Leads</span>
-              <Clock size={15} />
+              <span>Pending</span>
             </div>
             <div className={`${styles.kpiValue} ${styles.kpiWarning}`}>
               {analytics.pendingLeads}
             </div>
             <div className={styles.kpiSub}>
               {analytics.reviewLeads > 0
-                ? `+ ${analytics.reviewLeads} needing review`
-                : "Ready for follow-up calls"}
+                ? `${analytics.reviewLeads} flagged for review`
+                : "Awaiting registration"}
             </div>
           </div>
 
           <div className={styles.kpiCard}>
             <div className={styles.kpiLabel}>
-              <span>Conversion Rate</span>
-              <BarChart3 size={15} />
+              <span>Conversion rate</span>
             </div>
             <div className={`${styles.kpiValue} ${styles.kpiOrange}`}>
               {analytics.overallConversionRate}%
             </div>
-            <div className={styles.kpiSub}>Converted / Total Leads</div>
+            <div className={styles.kpiSub}>Converted / total</div>
           </div>
         </div>
       )}
@@ -581,9 +666,8 @@ export default function MarketingAdminDashboard() {
       <div className={styles.tabs}>
         <button
           type="button"
-          className={`${styles.tabBtn} ${
-            activeTab === "spreadsheet" ? styles.tabBtnActive : ""
-          }`}
+          className={`${styles.tabBtn} ${activeTab === "spreadsheet" ? styles.tabBtnActive : ""
+            }`}
           onClick={() => setActiveTab("spreadsheet")}
         >
           <FileSpreadsheet size={15} />
@@ -595,9 +679,8 @@ export default function MarketingAdminDashboard() {
 
         <button
           type="button"
-          className={`${styles.tabBtn} ${
-            activeTab === "pending" ? styles.tabBtnActive : ""
-          }`}
+          className={`${styles.tabBtn} ${activeTab === "pending" ? styles.tabBtnActive : ""
+            }`}
           onClick={() => setActiveTab("pending")}
         >
           <PhoneCall size={15} />
@@ -609,13 +692,12 @@ export default function MarketingAdminDashboard() {
 
         <button
           type="button"
-          className={`${styles.tabBtn} ${
-            activeTab === "members" ? styles.tabBtnActive : ""
-          }`}
+          className={`${styles.tabBtn} ${activeTab === "members" ? styles.tabBtnActive : ""
+            }`}
           onClick={() => setActiveTab("members")}
         >
           <UserCheck size={15} />
-          <span>OC Members &amp; QR Codes</span>
+          <span>Members &amp; QR</span>
           {analytics && (
             <span className={styles.tabCount}>
               {analytics.activeMarketingMembers}
@@ -625,9 +707,8 @@ export default function MarketingAdminDashboard() {
 
         <button
           type="button"
-          className={`${styles.tabBtn} ${
-            activeTab === "analytics" ? styles.tabBtnActive : ""
-          }`}
+          className={`${styles.tabBtn} ${activeTab === "analytics" ? styles.tabBtnActive : ""
+            }`}
           onClick={() => setActiveTab("analytics")}
         >
           <BarChart3 size={15} />
@@ -636,9 +717,8 @@ export default function MarketingAdminDashboard() {
 
         <button
           type="button"
-          className={`${styles.tabBtn} ${
-            activeTab === "settings" ? styles.tabBtnActive : ""
-          }`}
+          className={`${styles.tabBtn} ${activeTab === "settings" ? styles.tabBtnActive : ""
+            }`}
           onClick={() => setActiveTab("settings")}
         >
           <Settings size={15} />
@@ -832,7 +912,7 @@ export default function MarketingAdminDashboard() {
           ) : (
             <div className={styles.groupsStack}>
               {groups.map((group) => {
-                const isCollapsed = Boolean(collapsedGroups[group.marketingMemberId]);
+                const isCollapsed = collapsedGroups[group.marketingMemberId] ?? true;
                 return (
                   <section
                     key={group.marketingMemberId}
@@ -856,9 +936,8 @@ export default function MarketingAdminDashboard() {
                             </span>
                             <span className={styles.mono}>{group.referralCode}</span>
                             <span
-                              className={`${styles.badge} ${
-                                group.isActive ? styles.badgeActive : styles.badgeRevoked
-                              }`}
+                              className={`${styles.badge} ${group.isActive ? styles.badgeActive : styles.badgeRevoked
+                                }`}
                             >
                               {group.isActive ? "Active" : "Revoked"}
                             </span>
@@ -910,7 +989,6 @@ export default function MarketingAdminDashboard() {
                               <tr>
                                 <th>Lead Name</th>
                                 <th>Contact</th>
-                                <th>Marketing Member</th>
                                 <th>Event / Campaign</th>
                                 <th>Created</th>
                                 <th>Conversion Status</th>
@@ -965,14 +1043,6 @@ export default function MarketingAdminDashboard() {
                                       >
                                         {lead.phone}
                                       </a>
-                                    </div>
-                                  </td>
-                                  <td>
-                                    <div className={styles.cellPrimary}>
-                                      {lead.marketingMemberName}
-                                    </div>
-                                    <div className={styles.mono}>
-                                      {lead.marketingUserId.slice(-8)}
                                     </div>
                                   </td>
                                   <td>
@@ -1067,20 +1137,32 @@ export default function MarketingAdminDashboard() {
                                     )}
                                   </td>
                                   <td>
-                                    <button
-                                      type="button"
-                                      className={styles.btnGhostSmall}
-                                      onClick={() => {
-                                        setNotesTarget(lead);
-                                        setNotesDraft(lead.followUpNotes ?? "");
-                                        setNotesStatusDraft(lead.followUpStatus);
-                                      }}
-                                    >
-                                      <MessageSquare size={12} />
-                                      <span>
-                                        {lead.followUpNotes ? "View / Edit" : "Add Note"}
-                                      </span>
-                                    </button>
+                                    <div style={{ display: "flex", gap: "0.35rem", flexWrap: "wrap" }}>
+                                      <button
+                                        type="button"
+                                        className={styles.btnGhostSmall}
+                                        onClick={() => {
+                                          setNotesTarget(lead);
+                                          setNotesDraft(lead.followUpNotes ?? "");
+                                          setNotesStatusDraft(lead.followUpStatus);
+                                        }}
+                                      >
+                                        <MessageSquare size={12} />
+                                        <span>
+                                          {lead.followUpNotes ? "View / Edit" : "Add Note"}
+                                        </span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        className={styles.btnDanger}
+                                        disabled={busyLeadId === lead.id}
+                                        onClick={() => setDeleteLeadTarget(lead)}
+                                        title="Delete lead"
+                                        aria-label={`Delete lead ${lead.name}`}
+                                      >
+                                        <Trash2 size={12} />
+                                      </button>
+                                    </div>
                                   </td>
                                 </tr>
                               ))}
@@ -1147,9 +1229,8 @@ export default function MarketingAdminDashboard() {
                         <td>{formatDate(m.assignedAt)}</td>
                         <td>
                           <span
-                            className={`${styles.badge} ${
-                              m.isActive ? styles.badgeActive : styles.badgeRevoked
-                            }`}
+                            className={`${styles.badge} ${m.isActive ? styles.badgeActive : styles.badgeRevoked
+                              }`}
                           >
                             {m.isActive ? "Active" : "Revoked"}
                           </span>
@@ -1550,6 +1631,63 @@ export default function MarketingAdminDashboard() {
                 {busyMemberId === removeTarget.userId
                   ? "Removing..."
                   : "Confirm Remove"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Delete Lead Confirmation Modal */}
+      {deleteLeadTarget && (
+        <div
+          className={styles.modalOverlay}
+          onClick={() => setDeleteLeadTarget(null)}
+        >
+          <div
+            className={styles.modal}
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Confirm Delete Lead"
+          >
+            <div className={styles.modalHeader}>
+              <h3
+                className={styles.modalTitle}
+                style={{ display: "flex", alignItems: "center", gap: "0.5rem" }}
+              >
+                <Trash2 size={18} color="#f87171" />
+                <span>Delete Lead?</span>
+              </h3>
+              <button
+                type="button"
+                className={styles.btnGhostSmall}
+                onClick={() => setDeleteLeadTarget(null)}
+              >
+                <X size={15} />
+              </button>
+            </div>
+            <p className={styles.subtitle} style={{ lineHeight: 1.55 }}>
+              Permanently delete{" "}
+              <strong style={{ color: "#fff" }}>{deleteLeadTarget.name}</strong>{" "}
+              ({deleteLeadTarget.email})? This cannot be undone.
+            </p>
+            <div className={styles.modalFooter}>
+              <button
+                type="button"
+                className={styles.btnSecondary}
+                onClick={() => setDeleteLeadTarget(null)}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className={styles.btnDanger}
+                disabled={busyLeadId === deleteLeadTarget.id}
+                onClick={() => void handleDeleteLeadConfirmed()}
+              >
+                {busyLeadId === deleteLeadTarget.id
+                  ? "Deleting..."
+                  : "Confirm Delete"}
               </button>
             </div>
           </div>

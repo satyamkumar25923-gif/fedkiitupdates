@@ -297,6 +297,23 @@ export default function GoogleFormSettingsPanel({ events, onSaved }: Props) {
     }
   }, [googleFormUrl, refEntryId]);
 
+  const settingsDirty = useMemo(() => {
+    if (!config) return false;
+    return (
+      mode !== config.mode ||
+      googleFormUrl !== config.googleFormUrl ||
+      refEntryId !== config.googleFormRefEntryId ||
+      activeCampaignId !== config.activeCampaignId
+    );
+  }, [config, mode, googleFormUrl, refEntryId, activeCampaignId]);
+
+  const formDirty = useMemo(() => {
+    if (!config?.nativeFormConfig) return false;
+    return (
+      JSON.stringify(nativeForm) !== JSON.stringify(config.nativeFormConfig)
+    );
+  }, [config, nativeForm]);
+
   const appsScriptCode = useMemo(() => {
     const secret = config?.webhookSecret || "YOUR_WEBHOOK_SECRET";
     return `// FED KIIT Marketing Lead Sync — Google Forms Apps Script
@@ -337,13 +354,19 @@ function onFormSubmit(e) {
       payload.college = val;
     } else if (title.includes("year") || title.includes("semester")) {
       payload.year = val;
-    } else if (title.includes("name") && !payload.name) {
+    } else if (
+      title.includes("name") &&
+      !title.includes("team") &&
+      !title.includes("event") &&
+      !title.includes("hostel") &&
+      !payload.name
+    ) {
       payload.name = val;
     }
   });
 
-  if (!payload.referralCode || !payload.email) {
-    Logger.log("Skipping row — missing referralCode or email: " + JSON.stringify(payload));
+  if (!payload.referralCode || !payload.email || !payload.name || !payload.phone) {
+    Logger.log("Skipping row — missing referralCode, name, email, or phone: " + JSON.stringify(payload));
     return;
   }
 
@@ -488,7 +511,12 @@ function onFormSubmit(e) {
             </div>
           )}
 
-          <div style={{ display: "flex", justifyContent: "flex-end", gap: "0.6rem" }}>
+          <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: "0.6rem" }}>
+            {settingsDirty && (
+              <span style={{ fontSize: "0.78rem", color: "#fbbf24" }}>
+                Unsaved changes
+              </span>
+            )}
             <button
               type="submit"
               className={styles.btnPrimary}
@@ -824,7 +852,12 @@ function onFormSubmit(e) {
             </div>
           )}
 
-          <div style={{ display: "flex", justifyContent: "flex-end" }}>
+          <div style={{ display: "flex", justifyContent: "flex-end", alignItems: "center", gap: "0.6rem" }}>
+            {formDirty && (
+              <span style={{ fontSize: "0.78rem", color: "#fbbf24" }}>
+                Unsaved changes
+              </span>
+            )}
             <button
               type="submit"
               className={styles.btnPrimary}

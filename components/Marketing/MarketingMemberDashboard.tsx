@@ -1,10 +1,8 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
-import QRCode from "qrcode";
 import {
   AlertTriangle,
-  BarChart3,
   Check,
   CheckCircle2,
   Clock,
@@ -20,6 +18,7 @@ import {
   CONVERSION_STATUS_LABELS,
   type MemberMarketingDashboardData,
 } from "@/lib/types/marketing";
+import { generateBrandedQr } from "./generateBrandedQr";
 import styles from "./MarketingDashboard.module.scss";
 
 function formatDateTime(iso: string | null): string {
@@ -84,14 +83,9 @@ export default function MarketingMemberDashboard() {
   }, [data, selectedCampaign]);
 
   useEffect(() => {
-    if (!effectiveUrl || !data || !selectedCampaign) return;
+    if (!effectiveUrl || !data) return;
     let active = true;
-    QRCode.toDataURL(effectiveUrl, {
-      width: 512,
-      margin: 2,
-      errorCorrectionLevel: "M",
-      color: { dark: "#111111", light: "#ffffff" },
-    })
+    generateBrandedQr(effectiveUrl, 512)
       .then((url) => {
         if (active) setCustomQr(url);
       })
@@ -101,11 +95,9 @@ export default function MarketingMemberDashboard() {
     return () => {
       active = false;
     };
-  }, [effectiveUrl, selectedCampaign, data]);
+  }, [effectiveUrl, data]);
 
-  const displayQr = selectedCampaign
-    ? customQr || data?.member.qrDataUrl || ""
-    : data?.member.qrDataUrl || "";
+  const displayQr = customQr || data?.member.qrDataUrl || "";
 
   const handleCopy = async () => {
     if (!effectiveUrl) return;
@@ -168,11 +160,10 @@ export default function MarketingMemberDashboard() {
       <div className={styles.header}>
         <div className={styles.titleGroup}>
           <h1 className={styles.title}>
-            <span>My Marketing</span> Dashboard
+            <span>My</span> Marketing
           </h1>
           <p className={styles.subtitle}>
-            Share your unique QR code or referral link. Leads convert automatically
-            when they register for any FED KIIT event.
+            Share your QR code or referral link. Event registrations convert automatically.
           </p>
         </div>
 
@@ -199,10 +190,8 @@ export default function MarketingMemberDashboard() {
 
           <div style={{ display: "flex", flexDirection: "column", gap: "0.85rem", width: "100%" }}>
             <div>
-              <div className={styles.cellMuted}>Your Unique Referral Code</div>
-              <div style={{ fontSize: "1.35rem", fontWeight: 700, color: "#fb923c" }}>
-                {data.member.referralCode}
-              </div>
+              <div className={styles.cellMuted}>Referral code</div>
+              <div className={styles.codeHero}>{data.member.referralCode}</div>
             </div>
 
             {data.campaigns.length > 0 && (
@@ -239,47 +228,6 @@ export default function MarketingMemberDashboard() {
               </a>
             </div>
 
-            <div
-              className={styles.referralLinkBox}
-              style={{
-                background: "rgba(249, 115, 22, 0.08)",
-                borderColor: "rgba(249, 115, 22, 0.28)",
-                flexDirection: "column",
-                alignItems: "flex-start",
-                gap: "0.25rem",
-              }}
-            >
-              <div style={{ fontSize: "0.78rem", fontWeight: 600, color: "#fb923c" }}>
-                Active QR Destination:{" "}
-                {data.activeDestination.mode === "CAPTURE_AND_REDIRECT"
-                  ? "Captures Lead → Auto-Redirects to Google Form"
-                  : data.activeDestination.mode === "GOOGLE_FORM"
-                    ? "Direct Redirect to Google Form"
-                    : "Built-in FED KIIT Lead Form"}
-                {data.activeDestination.activeCampaignName
-                  ? ` (${data.activeDestination.activeCampaignName})`
-                  : ""}
-              </div>
-              {data.activeDestination.mode !== "NATIVE" &&
-                data.activeDestination.googleFormUrl && (
-                  <div className={styles.cellMuted} style={{ wordBreak: "break-all" }}>
-                    Target Google Form:{" "}
-                    <a
-                      href={data.activeDestination.googleFormUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className={styles.linkContact}
-                    >
-                      {data.activeDestination.googleFormUrl}
-                    </a>
-                  </div>
-                )}
-              <div className={styles.cellMuted}>
-                Your QR code link stays permanent so you never need to reprint it —
-                scans automatically route to the latest form configured by Admin.
-              </div>
-            </div>
-
             <div style={{ display: "flex", flexWrap: "wrap", gap: "0.6rem" }}>
               <button
                 type="button"
@@ -306,28 +254,25 @@ export default function MarketingMemberDashboard() {
       <div className={styles.kpiGrid}>
         <div className={styles.kpiCard}>
           <div className={styles.kpiLabel}>
-            <span>Total Leads</span>
-            <Users size={15} />
+            <span>Total leads</span>
           </div>
           <div className={styles.kpiValue}>{data.stats.totalLeads}</div>
-          <div className={styles.kpiSub}>Brought via your QR / link</div>
+          <div className={styles.kpiSub}>Submitted via your link</div>
         </div>
 
         <div className={styles.kpiCard}>
           <div className={styles.kpiLabel}>
             <span>Converted</span>
-            <CheckCircle2 size={15} />
           </div>
           <div className={`${styles.kpiValue} ${styles.kpiSuccess}`}>
             {data.stats.convertedLeads}
           </div>
-          <div className={styles.kpiSub}>Registered automatically</div>
+          <div className={styles.kpiSub}>Registered for an event</div>
         </div>
 
         <div className={styles.kpiCard}>
           <div className={styles.kpiLabel}>
             <span>Pending</span>
-            <Clock size={15} />
           </div>
           <div className={`${styles.kpiValue} ${styles.kpiWarning}`}>
             {data.stats.pendingLeads}
@@ -337,13 +282,12 @@ export default function MarketingMemberDashboard() {
 
         <div className={styles.kpiCard}>
           <div className={styles.kpiLabel}>
-            <span>Conversion Rate</span>
-            <BarChart3 size={15} />
+            <span>Conversion rate</span>
           </div>
           <div className={`${styles.kpiValue} ${styles.kpiOrange}`}>
             {data.stats.conversionRate}%
           </div>
-          <div className={styles.kpiSub}>Converted / Total Leads</div>
+          <div className={styles.kpiSub}>Converted / total</div>
         </div>
       </div>
 
@@ -372,6 +316,7 @@ export default function MarketingMemberDashboard() {
             <option value="">All Statuses</option>
             <option value="PENDING">Pending</option>
             <option value="CONVERTED">Converted</option>
+            <option value="REVIEW_REQUIRED">Review Required</option>
           </select>
         </div>
 
